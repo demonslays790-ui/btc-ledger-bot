@@ -56,8 +56,8 @@ MAX_PCT = 65         # the largest buy pct one order may ask for
 TARGET_VOL_BPS = 45  # per-candle volatility (basis points) a full-size buy tolerates; hotter scales the buy down
 MAX_EXPOSURE_BPS = 8000  # positions together may not pass this share of total holdings, in basis points
 TRAIL_BPS = 90       # trailing stop: sell when the close falls this far under the position's peak close
-BRAKE_BPS = 100      # portfolio brake: at this drawdown from the equity peak, sell everything and sit out
-BRAKE_COOLDOWN = 24  # candles the brake keeps the bot flat after it fires
+BRAKE_BPS = 100      # portfolio brake: at this drawdown from the equity peak, sell everything and hold BTC
+                     # for the rest of the window (a one-shot brake: see the decide() comment for why)
 REBUY_COOLDOWN = 2  # candles before a sold asset may be bought again
 MIN_HOLD = 3         # candles a position is held before a plain trend break may sell it (brake and stop exempt)
 LAST_BUY_STEP = 268  # no fresh buy is decided on a step this late in the 288-step window
@@ -89,7 +89,7 @@ class Bot:
         self.latest = {}            # asset -> its latest close in pBTC per unit
         self.t0 = None              # the close time of the first candle line: step 0 closes then
         self.equity_peak = PBTC     # the highest total holdings the replica has marked
-        self.flat_until = -1        # the brake's sit-out: no buy is decided on a step before this one
+        self.brake_latched = False  # the one-shot portfolio brake: once it fires, no buy is decided again
 
     # -- the ledger replica -------------------------------------------------
 
@@ -189,11 +189,17 @@ class Bot:
         if equity > self.equity_peak:
             self.equity_peak = equity
 
-        # The portfolio brake: the equity curve has sagged BRAKE_BPS under its peak. Sell what this asset holds
-        # and sit the whole portfolio out; protecting the (1 - drawdown) factor is worth more than any one trade.
-        if self.equity_peak > 0 and (self.equity_peak - equity) * 10_000 >= self.equity_peak * BRAKE_BPS:
-            if step >= self.flat_until:
-                self.flat_until = step + BRAKE_COOLDOWN
+        # The portfolio brake: one-shot. The first time total holdings sag BRAKE_BPS under their peak, the bot
+        # sells every position (each as its line arrives) and holds BTC for the rest of the window: no buy is
+        # decided again. The tuning record (TUNING.md) is why it never re-arms: across the practice window and
+        # bootstrapped, time-reversed and shuffled resamples of it, every re-entry rule tried after a
+        # portfolio-level sag — a fixed sit-out, an escalating one — finished below the one-shot brake in
+        # every regime. Once this system's equity has sagged 1% from its peak, the market in front of it has
+        # been hostile to its entries, and the (1 - drawdown) factor is worth more than another attempt.
+        if self.brake_latched or (
+            self.equity_peak > 0 and (self.equity_peak - equity) * 10_000 >= self.equity_peak * BRAKE_BPS
+        ):
+            self.brake_latched = True
             if st.qty > 0 and st.pending is None:
                 return self.sell(st, t, equity)
             return HOLD
@@ -217,7 +223,7 @@ class Bot:
 
     def decide_entry(self, st, step, close, equity):
         """Flat in the asset: buy when the candle trend and momentum agree, sized by strength and volatility."""
-        if step < self.flat_until or step > LAST_BUY_STEP:
+        if self.brake_latched or step > LAST_BUY_STEP:
             return HOLD
         if step - st.last_sell_step < REBUY_COOLDOWN:
             return HOLD
@@ -235,15 +241,16 @@ class Bot:
         vol = self.volatility_bps(st)
         if vol > TARGET_VOL_BPS:
             pct = pct * TARGET_VOL_BPS // vol
-        # The exposure cap: all positions together stay under MAX_EXPOSURE_BPS of total holdings.
-        exposure = equity - self.btc
+        # The exposure cap: all positions together stay under MAX_EXPOSURE_BPS of total holdings, counting the
+        # buys already waiting to fill (their BTC is still in the balance, but it is spoken for).
+        waiting = sum(s.pending[1] for s in self.assets.values() if s.pending is not None and s.pending[0] == "buy")
+        exposure = equity - self.btc + waiting
         room = equity * MAX_EXPOSURE_BPS // 10_000 - exposure
         if room <= 0:
             return HOLD
         pct = min(pct, room * 100 // equity)
         # The cash cap: the spend may not pass the BTC free (the balance less waiting buys, less a safety slice),
         # or the replay rejects the buy for insufficient BTC and the signal is wasted.
-        waiting = sum(s.pending[1] for s in self.assets.values() if s.pending is not None and s.pending[0] == "buy")
         free = (self.btc - waiting) * 97 // 100
         if free <= 0:
             return HOLD
@@ -296,6 +303,10 @@ def parse_line(line):
         if not (isinstance(v, str) and v.isascii() and v.isdigit()) or len(v) > 20:
             return None
         out[key] = int(v)
+    # A zero open or close is no price this bot can divide by or fill at: the replay never sends one (its own
+    # candle builder refuses it), so the line counts as unreadable and is answered with a hold.
+    if out["open"] <= 0 or out["close"] <= 0:
+        return None
     return out
 
 

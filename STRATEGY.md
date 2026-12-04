@@ -14,8 +14,8 @@ ago. The buy's size — a percent of total holdings, the `pct` of the buy decisi
 toward 65%, shrinks when the asset's recent per-candle volatility runs hot, and is capped by the BTC actually
 free and by an 80% cap on total exposure. It sells the whole position (`{"action":"sell","pct":100}`) when the
 trend breaks, when the close falls 0.9% under the position's highest close (a trailing stop), or when the whole
-portfolio's equity sags 1% under its peak (a brake that also sits the bot out for 24 candles). When no signal
-fires, the answer is `{"action":"hold"}`.
+portfolio's equity sags 1% under its peak (a one-shot brake: it flattens everything and holds BTC for the
+rest of the window). When no signal fires, the answer is `{"action":"hold"}`.
 
 ## Why so selective
 
@@ -41,8 +41,11 @@ graded runs decide identically on every line.
 
 Then, for that asset:
 
-1. **Brake.** If total holdings have fallen 1% or more under their peak, sell the position if one is held, and
-   place no buy for the next 24 candles, portfolio-wide.
+1. **Brake.** If total holdings have fallen 1% or more under their peak, sell the position if one is held,
+   and place no buy again this window. The brake is one-shot on purpose: in the recorded window and in
+   bootstrapped, time-reversed and shuffled resamples of it, every re-entry rule tried after a
+   portfolio-level sag (fixed or escalating sit-outs) finished below never re-entering, in every regime —
+   once this system's equity has sagged 1%, the market ahead of it has been hostile to its entries.
 2. **One order at a time.** While an order for the asset waits to fill, hold.
 3. **Exit (holding).** Sell 100% when the trailing stop trips (the close 0.9% under the position's peak close),
    or, after a 3-candle minimum hold, when the trend breaks (the close under the slow average, or the fast

@@ -33,8 +33,29 @@ leave at the first sag.
 ## Final parameters
 
 FAST 10, SLOW 96, ROC 12, VOLW 24, MOM_MIN_BPS 12, MOM_FULL_BPS 150, BASE_PCT 35, MAX_PCT 65,
-TARGET_VOL_BPS 45, MAX_EXPOSURE_BPS 8000, TRAIL_BPS 90, BRAKE_BPS 100, BRAKE_COOLDOWN 24,
+TARGET_VOL_BPS 45, MAX_EXPOSURE_BPS 8000, TRAIL_BPS 90, BRAKE_BPS 100,
 REBUY_COOLDOWN 2, MIN_HOLD 3, LAST_BUY_STEP 268. Each is a named constant at the top of `main.py`.
+
+## The brake question (an independent review, and what the data said)
+
+A line-by-line review of `main.py` against the harness source flagged that the first brake implementation
+could never release: the equity peak was never rebased, so once the brake flattened the portfolio the
+drawdown condition stayed true forever. That behaviour had, in effect, been what the search tuned around —
+so the fix was tested honestly rather than assumed. Four brake designs were run over four suites (the
+practice window; 16 bootstraps; 16 bootstrapped time-reversed windows, a rising-market mirror; 16
+block-shuffled windows, a choppy market), median score per suite:
+
+| brake design | practice | bear | bull (mirrored) | chop |
+|---|---|---|---|---|
+| one-shot (fires once, holds BTC) | **0.9777** | **0.9784** | **0.9759** | **0.9326** |
+| re-arm after 24 candles, peak rebased | 0.9129 | 0.9161 | 0.9560 | 0.8247 |
+| re-arm, sit-out doubling to 192 | 0.9483 | 0.9393 | 0.9557 | 0.8611 |
+| re-arm, sit-out 48 doubling to 384 | 0.9638 | 0.9531 | 0.9572 | 0.8961 |
+
+The one-shot brake won every suite, so it is the shipped design, written deliberately: the first 1% sag
+flattens everything and the bot holds BTC for the rest of the window. The same review also produced two
+small hardening fixes now in `main.py`: a candle with a zero open or close counts as unreadable (answered
+hold) instead of dividing by it, and the exposure cap now counts buys still waiting to fill.
 
 ## Final validation (parameters frozen before these runs)
 
